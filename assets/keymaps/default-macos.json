@@ -1297,7 +1297,7 @@
       "pageup": ["terminal::SendKeystroke", "pageup"],
       "down": ["terminal::SendKeystroke", "down"],
       "pagedown": ["terminal::SendKeystroke", "pagedown"],
-      "escape": ["terminal::SendKeystroke", "escape"],
+      "escape": "terminal::BlurTerminalPanel",
       "enter": ["terminal::SendKeystroke", "enter"],
       "ctrl-c": ["terminal::SendKeystroke", "ctrl-c"],
       "ctrl-r": ["terminal::SendKeystroke", "ctrl-r"],
