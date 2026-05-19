@@ -68,6 +68,15 @@ All rules in the Rules Library can be set as a default rule, which means they’
 
 You can set any rule as the default by clicking the paper clip icon button in the top-right of the rule editor in the Rules Library.
 
+## Migrating to Skills
+
+When you update to Zed v1.4.0, your existing Rules are migrated to Skills automatically:
+
+- **Non-default Rules** become global skills in `~/.agents/skills/`, each with `disable-model-invocation: true`. They remain user-invocable via `/skill-name` or `@`-mention.
+- **Default Rules** are appended to your global `AGENTS.md` file (`~/.config/zed/AGENTS.md` on macOS and Linux, `%APPDATA%\Zed\AGENTS.md` on Windows), preserving their behavior of being included in every conversation.
+
+A banner in the title bar announces the migration when it runs. Your original Rule data is not deleted, so downgrading to an earlier version of Zed leaves your Rules intact.
+
 ## Migrating from Prompt Library
 
 Previously, the Rules Library was called the "Prompt Library".

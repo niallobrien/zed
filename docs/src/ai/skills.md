@@ -36,11 +36,12 @@ For a project-local install, do the same inside your project's `.agents/skills/`
 
 ## Using Skills {#using-skills}
 
-### Slash commands {#slash-commands}
+There are two ways to load a skill manually:
 
-Type `/` in the message editor to see all available skills as slash commands. Selecting one injects its instructions into the conversation as context, and the agent responds using them.
+- **Slash command**: type `/` in the message editor and select a skill by name
+- **@-mention**: type `@` in the message editor and select a skill from the completion menu
 
-For example, typing `/frontend-design` loads that skill and the agent follows its design workflow for the rest of the conversation.
+Both inject the skill's instructions as context. The loaded skill appears as a collapsible crease in the thread. Click it to open the skill file.
 
 ### Model invocation {#model-invocation}
 
@@ -63,6 +64,8 @@ disable-model-invocation: true
 ```
 
 ## Creating a Skill {#creating-a-skill}
+
+Zed includes a built-in `create-skill` skill that guides the agent through creating a new skill. Invoke it with `/create-skill`, or the agent will pick it up automatically when you ask it to help create a skill.
 
 ### Folder structure {#folder-structure}
 
