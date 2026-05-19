@@ -39,7 +39,7 @@ For a project-local install, do the same inside your project's `.agents/skills/`
 There are two ways to load a skill manually:
 
 - **Slash command**: type `/` in the message editor and select a skill by name
-- **@-mention**: type `@` in the message editor and select a skill from the completion menu
+- **@-mention**: type `@skill` in the message editor and select a skill from the completion menu
 
 Both inject the skill's instructions as context. The loaded skill appears as a collapsible crease in the thread. Click it to open the skill file.
 
