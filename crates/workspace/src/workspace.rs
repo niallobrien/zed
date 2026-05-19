@@ -1408,12 +1408,22 @@ pub struct Workspace {
     _dev_container_task: Option<Task<Result<()>>>,
     _panels_task: Option<Task<Result<()>>>,
     sidebar_focus_handle: Option<FocusHandle>,
+    last_non_terminal_focus_target: Option<LastNonTerminalFocusTarget>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
     active_worktree_creation: ActiveWorktreeCreation,
     deferred_save_items: Vec<Box<dyn WeakItemHandle>>,
 }
 
 impl EventEmitter<Event> for Workspace {}
+
+#[derive(Clone)]
+enum LastNonTerminalFocusTarget {
+    CenterPane(FocusHandle),
+    DockPanel {
+        panel_id: EntityId,
+        focus_handle: FocusHandle,
+    },
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ViewId {
@@ -1668,6 +1678,7 @@ impl Workspace {
         });
         cx.subscribe_in(&center_pane, window, Self::handle_pane_event)
             .detach();
+        Self::track_non_terminal_center_focus(&center_pane.focus_handle(cx), window, cx);
 
         window.focus(&center_pane.focus_handle(cx), cx);
 
@@ -1865,6 +1876,7 @@ impl Workspace {
             last_open_dock_positions: Vec::new(),
             removing: false,
             sidebar_focus_handle: None,
+            last_non_terminal_focus_target: None,
             multi_workspace,
             active_worktree_creation: ActiveWorktreeCreation::default(),
             open_in_dev_container: false,
@@ -2538,6 +2550,9 @@ impl Workspace {
         let focus_handle = panel.panel_focus_handle(cx);
         cx.on_focus_in(&focus_handle, window, Self::handle_panel_focused)
             .detach();
+        if T::panel_key() != "TerminalPanel" {
+            Self::track_non_terminal_panel_focus(panel.entity_id(), &focus_handle, window, cx);
+        }
 
         let dock_position = panel.position(window, cx);
         let dock = self.dock_at_position(dock_position);
@@ -2583,6 +2598,83 @@ impl Workspace {
 
     pub fn set_sidebar_focus_handle(&mut self, handle: Option<FocusHandle>) {
         self.sidebar_focus_handle = handle;
+    }
+
+    fn track_non_terminal_center_focus(
+        focus_handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tracked_handle = focus_handle.clone();
+        cx.on_focus_in(focus_handle, window, move |workspace, _window, _cx| {
+            workspace.last_non_terminal_focus_target = Some(
+                LastNonTerminalFocusTarget::CenterPane(tracked_handle.clone()),
+            );
+        })
+        .detach();
+    }
+
+    fn track_non_terminal_panel_focus(
+        panel_id: EntityId,
+        focus_handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tracked_handle = focus_handle.clone();
+        cx.on_focus_in(focus_handle, window, move |workspace, window, cx| {
+            let focused_handle = window.focused(cx).unwrap_or_else(|| tracked_handle.clone());
+            workspace.last_non_terminal_focus_target =
+                Some(LastNonTerminalFocusTarget::DockPanel {
+                    panel_id,
+                    focus_handle: focused_handle,
+                });
+        })
+        .detach();
+    }
+
+    pub fn focus_previous_non_terminal_target(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if let Some(previous_focus_target) = self.last_non_terminal_focus_target.clone() {
+            match previous_focus_target {
+                LastNonTerminalFocusTarget::CenterPane(previous_focus_handle) => {
+                    window.focus(&previous_focus_handle, cx);
+                    if previous_focus_handle.contains_focused(window, cx) {
+                        return true;
+                    }
+                }
+                LastNonTerminalFocusTarget::DockPanel {
+                    panel_id,
+                    focus_handle,
+                } => {
+                    for dock in self.all_docks() {
+                        let has_panel = dock.read(cx).panel_for_id(panel_id).is_some();
+                        if !has_panel {
+                            continue;
+                        }
+
+                        dock.update(cx, |dock, cx| {
+                            dock.set_open(true, window, cx);
+                            dock.activate_panel_by_id(panel_id, window, cx);
+                        });
+                        window.focus(&focus_handle, cx);
+                        if focus_handle.contains_focused(window, cx) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(item) = self.active_item(cx) {
+            let focus_handle = item.item_focus_handle(cx);
+            window.focus(&focus_handle, cx);
+        } else {
+            log::error!("Could not find a focus target when switching focus to the center panes",);
+        }
+        false
     }
 
     pub fn status_bar_visible(&self, cx: &App) -> bool {
@@ -4504,6 +4596,7 @@ impl Workspace {
         });
         cx.subscribe_in(&pane, window, Self::handle_pane_event)
             .detach();
+        Self::track_non_terminal_center_focus(&pane.focus_handle(cx), window, cx);
         self.panes.push(pane.clone());
 
         window.focus(&pane.focus_handle(cx), cx);

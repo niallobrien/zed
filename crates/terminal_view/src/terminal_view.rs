@@ -91,6 +91,9 @@ actions!(
     [
         /// Reruns the last executed task in the terminal.
         RerunTask,
+        /// Restores focus to the previous non-terminal target when the terminal
+        /// lives in the docked terminal panel, otherwise sends Escape.
+        BlurTerminalPanel,
     ]
 );
 
@@ -921,6 +924,31 @@ impl TerminalView {
         }
     }
 
+    fn blur_terminal_panel(
+        &mut self,
+        _: &BlurTerminalPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.try_focus_previous_non_terminal_target(window, cx) {
+            self.send_keystroke(&SendKeystroke("escape".to_string()), window, cx);
+        }
+    }
+
+    fn try_focus_previous_non_terminal_target(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return false;
+        };
+
+        workspace.update(cx, |workspace, cx| {
+            workspace.focus_previous_non_terminal_target(window, cx)
+        })
+    }
+
     fn dispatch_context(&self, cx: &App) -> KeyContext {
         let mut dispatch_context = KeyContext::new_with_defaults();
         dispatch_context.add("Terminal");
@@ -1297,6 +1325,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(TerminalView::show_character_palette))
             .on_action(cx.listener(TerminalView::select_all))
             .on_action(cx.listener(TerminalView::rerun_task))
+            .on_action(cx.listener(TerminalView::blur_terminal_panel))
             .on_action(cx.listener(TerminalView::rename_terminal))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(
@@ -2098,14 +2127,95 @@ fn first_project_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{
+        App, Context, EventEmitter, FocusHandle, Focusable, TestAppContext, VisualTestContext,
+        Window, div,
+    };
     use project::{Entry, Project, ProjectPath, Worktree};
     use remote::RemoteClient;
     use std::path::{Path, PathBuf};
+    use task::RevealStrategy;
     use util::paths::PathStyle;
     use util::rel_path::RelPath;
     use workspace::item::test::{TestItem, TestProjectItem};
-    use workspace::{AppState, MultiWorkspace, SelectedEntry};
+    use workspace::{
+        AppState, MultiWorkspace, Panel, SelectedEntry,
+        dock::{DockPosition, PanelEvent},
+    };
+
+    struct TestDockPanel {
+        focus_handle: FocusHandle,
+    }
+
+    impl TestDockPanel {
+        fn new(cx: &mut App) -> Self {
+            Self {
+                focus_handle: cx.focus_handle(),
+            }
+        }
+    }
+
+    impl EventEmitter<PanelEvent> for TestDockPanel {}
+
+    impl Focusable for TestDockPanel {
+        fn focus_handle(&self, _cx: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for TestDockPanel {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("test-dock-panel")
+                .track_focus(&self.focus_handle(cx))
+        }
+    }
+
+    impl Panel for TestDockPanel {
+        fn persistent_name() -> &'static str {
+            "TestDockPanel"
+        }
+
+        fn panel_key() -> &'static str {
+            "TestDockPanel"
+        }
+
+        fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
+            DockPosition::Right
+        }
+
+        fn position_is_valid(&self, _position: DockPosition) -> bool {
+            true
+        }
+
+        fn set_position(
+            &mut self,
+            _position: DockPosition,
+            _window: &mut Window,
+            _cx: &mut Context<Self>,
+        ) {
+        }
+
+        fn default_size(&self, _window: &Window, _cx: &App) -> Pixels {
+            px(300.)
+        }
+
+        fn icon(&self, _window: &Window, _cx: &App) -> Option<ui::IconName> {
+            None
+        }
+
+        fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+            None
+        }
+
+        fn toggle_action(&self) -> Box<dyn Action> {
+            BlurTerminalPanel.boxed_clone()
+        }
+
+        fn activation_priority(&self) -> u32 {
+            0
+        }
+    }
 
     fn expected_drop_text(paths: &[PathBuf]) -> String {
         let mut text = String::new();
@@ -2541,6 +2651,91 @@ mod tests {
             .unwrap();
 
         (project, workspace)
+    }
+
+    #[gpui::test]
+    async fn test_escape_blurs_terminal_panel_back_to_previous_panel(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+
+        let (_project, workspace, window_handle) = init_test_with_window(cx).await;
+
+        let (terminal_panel, test_panel) = window_handle
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace();
+                workspace.update(cx, |workspace, cx| {
+                    let terminal_panel = cx.new(|cx| TerminalPanel::new(workspace, window, cx));
+                    workspace.add_panel(terminal_panel.clone(), window, cx);
+
+                    let test_panel = cx.new(|cx| TestDockPanel::new(cx));
+                    workspace.add_panel(test_panel.clone(), window, cx);
+                    workspace
+                        .right_dock()
+                        .update(cx, |dock, cx| dock.set_open(true, window, cx));
+
+                    (terminal_panel, test_panel)
+                })
+            })
+            .expect("Failed to add panels");
+
+        window_handle
+            .update(cx, |_, window, cx| {
+                terminal_panel.update(cx, |panel, cx| {
+                    panel.add_terminal_shell(None, RevealStrategy::Always, window, cx)
+                })
+            })
+            .expect("Failed to spawn terminal")
+            .await
+            .expect("Failed to create terminal in panel");
+        cx.run_until_parked();
+
+        let terminal_view = terminal_panel
+            .read_with(cx, |panel, cx| {
+                panel
+                    .active_pane
+                    .read(cx)
+                    .active_item()
+                    .and_then(|item| item.downcast::<TerminalView>())
+            })
+            .expect("Expected terminal view in terminal panel");
+
+        window_handle
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace.toggle_panel_focus::<TestDockPanel>(window, cx);
+                });
+            })
+            .expect("Failed to focus test panel");
+        cx.run_until_parked();
+
+        window_handle
+            .update(cx, |_, window, cx| {
+                window.focus(&terminal_view.focus_handle(cx), cx);
+            })
+            .expect("Failed to focus terminal view");
+        cx.run_until_parked();
+
+        window_handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(BlurTerminalPanel.boxed_clone(), cx);
+            })
+            .expect("Failed to dispatch blur action");
+        cx.run_until_parked();
+
+        window_handle
+            .update(cx, |_, window, cx| {
+                assert!(
+                    test_panel
+                        .read(cx)
+                        .focus_handle(cx)
+                        .contains_focused(window, cx),
+                    "Expected focus to return to the previous panel"
+                );
+                assert!(
+                    workspace.read(cx).bottom_dock().read(cx).is_open(),
+                    "Terminal panel should remain open after losing focus"
+                );
+            })
+            .expect("Failed to assert final focus state");
     }
 
     /// Creates a file in the given worktree and returns its entry.
